@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 Coder</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+<aside class="rail">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true">▣</span><span>ESP32 <b>Coder</b></span></a>
+  <div class="rail-group">
+    <p class="eyebrow">WORKBENCH</p>
+    <nav aria-label="Build stages">
+      <a href="#plan"><span>01</span> Project brief</a>
+      <a href="#approaches"><span>02</span> Approaches</a>
+      <a href="#firmware"><span>03</span> Firmware</a>
+      <a href="#deploy"><span>04</span> Compile & flash</a>
+      <a href="#audit"><span>05</span> Logic audit</a>
+    </nav>
+  </div>
+  <div class="rail-group">
+    <label class="eyebrow" for="history">RECENT PROJECTS</label>
+    <select id="history"><option value="">Open a project</option></select>
+    <button id="new" class="secondary">+ New project</button>
+  </div>
+  <div class="rail-foot"><span class="signal"></span> Local workspace</div>
+</aside>
+<main>
+  <header class="top"><span>Workspace <span class="slash">/</span> Firmware</span><span id="tool-state">Checking Arduino CLI…</span></header>
+  <div class="workspace">
+  <section id="plan">
+    <div class="title"><h1>Firmware workbench</h1><p>Describe what your board should do, choose an approach, and build a sketch you can verify.</p></div>
+    <form id="planner" class="panel">
+      <div class="panel-head"><div><h2>Project brief</h2><p>Include connected hardware, timing, and expected behavior.</p></div><button type="button" id="example" class="quiet">Use example</button></div>
+      <label for="prompt">What do you want to build?</label>
+      <textarea id="prompt" required maxlength="6500" rows="4" placeholder="I want my ESP32-C6 to read a temperature sensor every five seconds and report errors over serial…"></textarea>
+      <div class="grid">
+        <div><label for="board">Target board</label><select id="board"></select></div>
+        <div><label for="provider">Planning provider</label><select id="provider"><option value="ollama">Ollama · local AI</option><option value="openai">OpenAI · cloud AI</option><option value="starter">Starter templates · offline</option></select></div>
+      </div>
+      <div id="custom-wrap" hidden><label for="custom-board">Arduino board ID (FQBN)</label><input id="custom-board" placeholder="esp32:esp32:esp32s3" maxlength="220"></div>
+      <div id="model-wrap"><label for="model">Model</label><input id="model" maxlength="100"><p id="provider-note" class="hint"></p></div>
+      <details><summary>Board details and installed profiles</summary>
+        <label for="hardware">Module marking, flash, PSRAM, and peripherals</label>
+        <input id="hardware" placeholder="ESP32-S3-WROOM-1 N16R8, USB CDC enabled" maxlength="1500">
+        <p class="hint" id="board-note"></p>
+        <button type="button" id="installed" class="secondary">Load installed boards</button>
+      </details>
+      <div class="actions"><button class="primary" type="submit">Generate approaches <span aria-hidden="true">→</span></button></div>
+    </form>
+  </section>
+  <p id="status" role="status" aria-live="polite" hidden></p>
+  <section class="panel" id="approaches" hidden>
+    <div class="panel-head"><div><h2>Choose an approach</h2><p id="plan-summary"></p></div></div>
+    <ul id="plan-checks" class="checklist"></ul>
+    <div id="cards" class="cards"></div>
+    <form id="other"><label for="custom">Other approach</label><div class="inline"><input id="custom" maxlength="2200" required placeholder="Describe the approach you’d prefer"><button class="secondary">Use Other</button></div></form>
+  </section>
+  <section class="panel" id="firmware" hidden>
+    <div class="panel-head"><div><h2>Firmware.ino</h2><p id="draft-summary"></p></div><button class="secondary" id="save">Save edit</button></div>
+    <ul class="checklist" id="draft-checks"></ul>
+    <label for="code">Arduino sketch</label><textarea id="code" rows="18" spellcheck="false" maxlength="96000"></textarea>
+    <form id="revision-form">
+      <label for="revision">Request a revision</label><div class="inline"><input id="revision" maxlength="4200" required placeholder="Keep the LED logic and add a serial status message"><button class="secondary">Revise sketch</button></div>
+      <label id="diagnostics-wrap" class="checkbox" hidden><input type="checkbox" id="diagnostics"> Include current compiler output</label>
+    </form>
+  </section>
+  <section class="panel" id="deploy" hidden>
+    <div class="panel-head"><div><h2>Compile & flash</h2><p>Review the sketch and pin assignments, then compile for the selected Arduino board.</p></div><span id="build-status" class="tag">Unverified</span></div>
+    <div class="actions wrap"><button class="primary" id="compile">Compile sketch</button><button class="secondary" id="export">Export Arduino project</button><button class="secondary" id="binaries" hidden>Export firmware binaries</button></div>
+    <pre id="build-log" hidden></pre>
+    <details class="flash"><summary>Arduino IDE and Espressif flashing</summary>
+      <p>Open Firmware/Firmware.ino in Arduino IDE, select the exact board and port, and upload from the IDE.</p>
+      <button class="secondary" id="ports">Detect serial ports</button><pre id="port-list" hidden></pre>
+      <p>For Espressif Flash Download Tool or standalone esptool v5, use the binaries from a successful build and the matching image offsets from your board package or build output.</p>
+      <label for="port">Serial port</label><input id="port" placeholder="COM5">
+      <div id="flash-pairs"></div>
+      <div class="actions wrap"><button class="secondary" id="add-image" disabled>Add image</button><button class="secondary" id="prepare" disabled>Prepare esptool command</button></div>
+      <pre id="flash-command" hidden></pre>
+      <p><a href="https://docs.espressif.com/projects/esptool/en/latest/esp32/esptool/flashing-firmware.html" target="_blank" rel="noopener">Espressif flashing reference ↗</a></p>
+    </details>
+  </section>
+  <section id="audit" class="panel" hidden><div class="panel-head"><div><h2>Logic audit</h2><p>Approach selections, revisions, and compile outcomes.</p></div></div><ol id="audit-list"></ol></section>
+  </div>
+</main>
+</div>
+</body>
+</html>
