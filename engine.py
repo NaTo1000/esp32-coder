@@ -148,7 +148,7 @@ def install_settings(directory):
         if path.is_file():
             for line in path.read_text(encoding="utf-8-sig").splitlines():
                 key, separator, value = line.strip().partition("=")
-                if separator and key in {"OPENAI_API_KEY", "OPENAI_MODEL", "OLLAMA_MODEL", "ARDUINO_CLI"}:
+                if separator and key in {"OPENAI_API_KEY", "OPENAI_MODEL", "OLLAMA_MODEL", "ARDUINO_CLI", "KICAD_CLI"}:
                     os.environ.setdefault(key, value.strip().strip("'\""))
 
 def request_json(url, payload, key=None):
@@ -207,7 +207,7 @@ def ollama_answer(kind, model, prompt, user_input, instruction):
             user_input += f"\n\nCorrect this issue in the response: {exc}"
 
 
-def ai(kind, provider, model, data):
+def ai(kind, provider, model, data, *, credential=None):
     if provider == "starter":
         return starter(kind, data)
     if provider not in {"ollama", "openai"}:
@@ -228,9 +228,9 @@ def ai(kind, provider, model, data):
     user_input = json.dumps(context, ensure_ascii=False) + "\n\nTask to perform now:\n" + instruction
     if provider == "ollama":
         return ollama_answer(kind, model, prompt, user_input, instruction)
-    key = os.environ.get("OPENAI_API_KEY")
+    key = os.environ.get("OPENAI_API_KEY") or credential
     if not key:
-        raise ValueError("Set OPENAI_API_KEY on the local server and restart it to use OpenAI.")
+        raise ValueError("Save an OpenAI key in the local vault or set OPENAI_API_KEY on the server.")
     result = request_json("https://api.openai.com/v1/responses", {
         "model": model, "instructions": prompt, "input": user_input, "store": False,
         "text": {"format": {"type": "json_object"}}, "max_output_tokens": 9000}, key)

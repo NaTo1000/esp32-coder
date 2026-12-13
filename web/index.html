@@ -6,6 +6,7 @@
 <title>ESP32 Coder</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
+<script src="/hardware.js" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -19,6 +20,10 @@
       <a href="#firmware"><span>03</span> Firmware</a>
       <a href="#deploy"><span>04</span> Compile & flash</a>
       <a href="#audit"><span>05</span> Logic audit</a>
+      <a href="#governance"><span>06</span> Model governance</a>
+      <a href="#pcb"><span>07</span> PCB fabrication</a>
+      <a href="#robot"><span>08</span> Robot bench</a>
+      <a href="#vault"><span>09</span> Credential vault</a>
     </nav>
   </div>
   <div class="rail-group">
@@ -92,6 +97,99 @@
   </section>
   <section id="audit" class="panel" hidden><div class="panel-head"><div><h2>Logic audit</h2><p>Approach selections, revisions, and compile outcomes.</p></div></div><ol id="audit-list"></ol>
     <details id="build-history" hidden><summary>Recorded builds</summary><div id="recorded-builds"></div></details>
+  </section>
+
+  <section id="governance" class="panel hardware-panel" aria-labelledby="governance-heading">
+    <div class="panel-head"><div><h2 id="governance-heading">Model governance</h2><p>Choose the local Ollama models that review this project's sketch and module settings.</p></div><span id="governance-state" class="tag">Open a project</span></div>
+    <form id="orchestration-form">
+      <label for="orchestration-mode">Review mode</label>
+      <select id="orchestration-mode">
+        <option value="single">Planner only</option>
+        <option value="review">Planner and hardware review</option>
+        <option value="3sp">CHAiMERA3sp · planner, hardware, verification</option>
+      </select>
+      <div id="review-models" class="grid" hidden>
+        <div id="hardware-model-field"><label for="hardware-model">Hardware reviewer</label><select id="hardware-model"></select></div>
+        <div id="verification-model-field"><label for="verification-model">Verification reviewer</label><select id="verification-model"></select></div>
+      </div>
+      <p id="orchestration-note" class="hint"></p>
+      <div class="actions wrap"><button id="orchestration-save" class="secondary" type="submit" disabled>Save review mode</button><button id="orchestration-run" class="primary" type="button" disabled>Review current sketch</button></div>
+    </form>
+    <div id="review-results" class="hardware-results" hidden><p id="review-current" role="status"></p><div id="review-cards" class="cards"></div></div>
+  </section>
+
+  <section id="pcb" class="panel hardware-panel" aria-labelledby="pcb-heading">
+    <div class="panel-head"><div><h2 id="pcb-heading">PCB design and fabrication</h2><p>Create a routed carrier for confirmed header signals or check a board you edited in KiCad.</p></div><span id="pcb-tool" class="tag">Checking KiCad</span></div>
+    <form id="pcb-form">
+      <div class="grid">
+        <div><label for="pcb-title">Board title</label><input id="pcb-title" maxlength="48" placeholder="ESP32 module carrier" required></div>
+        <div><label for="pcb-pins">Signals in header order</label><input id="pcb-pins" maxlength="320" placeholder="GND, 3V3, GPIO21, GPIO22" required></div>
+      </div>
+      <p class="hint">Use the exact order of 2–16 unique signals. The design routes a pair of through-hole headers.</p>
+      <div class="actions"><button id="pcb-create" class="primary" type="submit" disabled>Create KiCad board</button></div>
+    </form>
+    <div class="hardware-subsection">
+      <h3>Check and package</h3>
+      <label for="pcb-file">KiCad board file</label><input type="file" id="pcb-file" accept=".kicad_pcb" disabled>
+      <p id="pcb-source" class="hint">Create or select a board to inspect.</p>
+      <div class="actions"><button id="pcb-inspect" class="secondary" disabled>Run design-rule check</button></div>
+      <pre id="pcb-report" hidden></pre>
+      <div id="pcb-approved" hidden>
+        <label class="checkbox" for="pcb-reviewed"><input type="checkbox" id="pcb-reviewed"> I verified the pinout, footprints, dimensions, power, and board outline in KiCad.</label>
+        <button id="pcb-package" class="primary" disabled>Download Gerber and drill ZIP</button>
+      </div>
+      <div id="pcb-order" class="hardware-results" hidden>
+        <a href="https://www.pcbway.com/orderonline.aspx" target="_blank" rel="noopener noreferrer">Open PCBWay quote ↗</a>
+        <p class="hint">Upload the downloaded ZIP on PCBWay, confirm the fabrication options, and review the price before checkout.</p>
+        <form id="pcb-order-form" hidden>
+          <div class="grid">
+            <div><label for="pcb-order-status">PCBWay status (manual)</label><select id="pcb-order-status">
+              <option value="quote_prepared">Quote prepared</option><option value="quote_requested">Quote requested</option><option value="ordered">Ordered</option><option value="received">Received</option>
+            </select></div>
+            <div><label for="pcb-order-reference">Quote or order reference</label><input id="pcb-order-reference" maxlength="80" placeholder="Optional"></div>
+          </div>
+          <div class="actions"><button class="secondary" type="submit">Record PCBWay status</button></div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <section id="robot" class="panel hardware-panel" aria-labelledby="robot-heading">
+    <div class="panel-head"><div><h2 id="robot-heading">Robot bench</h2><p>Prepare a servo test sketch and inspect read-only serial telemetry.</p></div><span id="robot-state" class="tag">Open a project</span></div>
+    <p id="robot-note" class="hint"></p>
+    <div id="robot-controls" hidden>
+      <form id="robot-form">
+        <div id="servo-axes"></div>
+        <button id="add-axis" class="secondary" type="button">Add servo axis</button>
+        <label class="checkbox" for="servo-confirm"><input type="checkbox" id="servo-confirm" required> I verified the GPIO assignments, servo power, and travel limits for this bench setup.</label>
+        <div class="actions wrap"><button class="secondary" id="robot-save" type="submit" disabled>Save servo configuration</button><button class="primary" type="button" id="robot-export" disabled>Download bench sketch</button></div>
+      </form>
+      <div id="robot-monitor" class="hardware-subsection" hidden>
+        <h3>Servo telemetry</h3>
+        <form id="telemetry-form">
+          <label for="telemetry-lines">Serial Monitor output (one JSON record per line)</label>
+          <textarea id="telemetry-lines" rows="4" maxlength="24000" placeholder='{"axis":1,"pin":25,"armed":false,"pulse_us":1500,"timeout":false,"millis":0}' required></textarea>
+          <div class="actions wrap"><button class="secondary" type="submit">Import serial telemetry</button><button class="quiet" id="telemetry-sample" type="button">Preview simulated telemetry</button></div>
+        </form>
+        <div id="telemetry-results" class="hardware-results" hidden>
+          <p id="telemetry-source" class="hint"></p>
+          <div class="table-scroll"><table class="telemetry-table"><thead><tr><th scope="col">Board time</th><th scope="col">Axis</th><th scope="col">Pin</th><th scope="col">Pulse</th><th scope="col">Status</th></tr></thead><tbody id="telemetry-rows"></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="vault" class="panel hardware-panel" aria-labelledby="vault-heading">
+    <div class="panel-head"><div><h2 id="vault-heading">Credential vault</h2><p>Store credentials protected by your Windows user account.</p></div><span id="vault-state" class="tag">Checking vault</span></div>
+    <p id="vault-note" class="hint"></p>
+    <form id="vault-form" hidden autocomplete="off">
+      <div class="grid">
+        <div><label for="vault-name">Credential name</label><input id="vault-name" maxlength="64" autocomplete="off" placeholder="openai" required></div>
+        <div><label for="vault-value">Secret</label><input id="vault-value" type="password" maxlength="8192" autocomplete="new-password" required></div>
+      </div>
+      <div class="actions"><button class="primary" type="submit">Save to vault</button></div>
+    </form>
+    <div id="vault-entries" class="hardware-results"></div>
   </section>
   </div>
 </main>

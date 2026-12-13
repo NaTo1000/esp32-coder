@@ -1,3 +1,5 @@
+import base64
+import binascii
 import hashlib
 import io
 import json
@@ -16,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
+import orchestration
+import pcb
+import robot
+from vault import Vault
 from engine import BOARDS, FQBN, ai, install_settings, module_limitations, sketch, string
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +29,10 @@ DATA = Path(os.environ.get("ESP32_CODER_DATA", ROOT / ".data"))
 PORT = int(os.environ.get("ESP32_CODER_PORT", "8765"))
 TOKEN = secrets.token_urlsafe(32)
 BUILD_LOCK = threading.Lock()
+MAX_BOARD_BYTES = pcb.MAX_BOARD_BYTES
+VAULT_PATH = Path(os.environ.get("ESP32_CODER_VAULT",
+    Path(os.environ.get("LOCALAPPDATA", DATA)) / "ESP32Coder" / "vault.sqlite3"))
+vault = Vault(VAULT_PATH)
 install_settings(ROOT)
 
 @contextmanager
@@ -33,6 +43,25 @@ def db():
             yield connection
     finally:
         connection.close()
+
+def run_ai(kind, provider, model, context):
+    if provider != "openai" or os.environ.get("OPENAI_API_KEY"):
+        return ai(kind, provider, model, context)
+    return ai(kind, provider, model, context, credential=vault.get("openai"))
+
+
+def board_payload(data):
+    encoded = data.get("board")
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_BOARD_BYTES + 2) // 3):
+        raise ValueError("Choose a KiCad board file of at most 5 MiB.")
+    try:
+        board = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("The board upload is invalid.") from exc
+    if not 0 < len(board) <= MAX_BOARD_BYTES:
+        raise ValueError("Choose a KiCad board file of at most 5 MiB.")
+    return board
+
 
 def setup():
     (DATA / "builds").mkdir(parents=True, exist_ok=True)
@@ -128,7 +157,9 @@ def ollama_models():
     try:
         opener = build_opener(ProxyHandler({}))
         with opener.open("http://127.0.0.1:11434/api/tags", timeout=1) as response:
-            return [model["name"] for model in json.load(response)["models"]]
+            return [model["name"] for model in json.load(response)["models"]
+                    if not model.get("remote_model") and not model.get("remote_host")
+                    and not model["name"].lower().endswith(("-cloud", ":cloud"))]
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -183,7 +214,9 @@ def archive(state, artifacts=None):
     stream = io.BytesIO()
     info = {"board": state["board"], "brief": state["context"], "plan": state["plan"],
             "selected_approach": state["approach"], "provider": state["provider"], "model": state["model"],
-            "source_sha256": fingerprint(state), "build": state["build"], "checks": state["checks"]}
+            "source_sha256": fingerprint(state), "build": state["build"], "checks": state["checks"],
+            "orchestration": state.get("orchestration"), "reviews": state.get("reviews"),
+            "robot": state.get("robot"), "pcb_order": state.get("pcb_order")}
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("Firmware/Firmware.ino", state["code"])
         bundle.writestr("project.json", json.dumps(info, indent=2))
@@ -237,6 +270,14 @@ def compile_project(state):
         BUILD_LOCK.release()
 
 def dispatch(action, data):
+    if action == "vault-status":
+        return vault.status()
+    if action == "vault-set":
+        return vault.set(data.get("name"), data.get("value"))
+    if action == "vault-remove":
+        return vault.remove(data.get("name"))
+    if action == "pcb-inspect":
+        return pcb.inspect(board_payload(data))
     if action == "boards":
         result = checked_json("board", "listall")
         return {"boards": [board for board in result.get("boards", []) if FQBN.fullmatch(board.get("fqbn", ""))]}
@@ -260,7 +301,7 @@ def dispatch(action, data):
                    "reference": profile, "modules": modules, "known_limitations": limitations}
         if provider in {"ollama", "openai"}:
             context["detected_arduino_board"] = board_toolchain(board)
-        plan = ai("plan", provider, model, context)
+        plan = run_ai("plan", provider, model, context)
         if plan["status"] == "ok":
             plan["limitations"] = list(dict.fromkeys([*limitations, *plan.get("limitations", [])]))
         state = {"id": uuid.uuid4().hex, "version": 0, "context": context, "board": board,
@@ -273,6 +314,38 @@ def dispatch(action, data):
             return public(state, connection)
     if data.get("version") != state["version"]:
         raise ValueError("This project changed. Reopen it and retry.")
+    if action == "pcb-order":
+        status = data.get("status")
+        if status not in ("quote_prepared", "quote_requested", "ordered", "received"):
+            raise ValueError("Choose a recognized PCBWay order stage.")
+        reference = string(data["reference"], 80) if data.get("reference") else ""
+        if any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_. " for character in reference):
+            raise ValueError("Use only a PCBWay quote or order reference, without links or account details.")
+        state["pcb_order"] = {"status": status, "reference": reference}
+        return save(state, "PCBWay order record", status.replace("_", " ").capitalize())
+    if action == "orchestration-config":
+        settings = orchestration.configure(data, ollama_models() or [])
+        if state.get("orchestration") != settings:
+            state.pop("reviews", None)
+        state["orchestration"] = settings
+        return save(state, "Review configuration", settings["mode"])
+    if action == "orchestration-review":
+        roles = orchestration.run_reviews(state, ollama_models() or [], fingerprint(state))
+        state["reviews"] = {"fingerprint": fingerprint(state), "roles": roles}
+        details = " · ".join(f"{role['role']}: {role['status']} ({role['model']})" for role in roles)
+        return save(state, "Local model reviews", details)
+    if action == "robot-config":
+        profile = robot.configure(data, state["board"])
+        if profile["axes"] == state.get("robot", {}).get("axes"):
+            profile["telemetry"] = state["robot"]["telemetry"]
+        state["robot"] = profile
+        return save(state, "Servo bench configuration", f"{len(profile['axes'])} supervised axes")
+    if action == "robot-telemetry":
+        if not state.get("robot"):
+            raise ValueError("Save the servo bench configuration first.")
+        records = robot.telemetry(state["robot"], data)
+        state["robot"]["telemetry"] = (state["robot"]["telemetry"] + records)[-100:]
+        return save(state, "Servo bench telemetry", f"{len(records)} readings · {records[0]['source']}")
     if action in {"draft", "revise"}:
         if state["plan"]["status"] != "ok":
             raise ValueError("Start a new plan before drafting.")
@@ -295,7 +368,7 @@ def dispatch(action, data):
             context.update({"revision": string(data.get("revision"), 4200), "current_code": state["code"]})
             if data.get("diagnostics") and state["build"].get("fingerprint") == fingerprint(state):
                 context["compiler_output"] = state["build"].get("log", "")
-        draft = ai("draft", state["provider"], state["model"], context)
+        draft = run_ai("draft", state["provider"], state["model"], context)
         if draft["status"] == "declined":
             return {**save(state, "Request declined", draft["summary"]), "notice": draft["summary"]}
         if action == "revise" and draft["code"] == state["code"]:
@@ -335,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.respond({"error": "Loopback only."}, status=403)
         web = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-               "/app.js": ("app.js", "text/javascript")}
+               "/app.js": ("app.js", "text/javascript"), "/hardware.js": ("hardware.js", "text/javascript")}
         if self.path in web:
             name, content = web[self.path]
             return self.respond((ROOT / "web" / name).read_bytes(), content + "; charset=utf-8")
@@ -347,8 +420,10 @@ class Handler(BaseHTTPRequestHandler):
             recommended = "qwen2.5-coder:3b"
             installed = models or []
             local_default = recommended if recommended in installed else next(iter(installed), recommended)
-            return self.respond({"token": TOKEN, "boards": BOARDS, "module_profiles": profiles, "arduino": bool(cli_path()),
-                                 "openai": bool(os.environ.get("OPENAI_API_KEY")), "ollama": models is not None,
+            vault_status = vault.status()
+            return self.respond({"kicad": bool(pcb.discover()), "vault": vault_status, "token": TOKEN, "boards": BOARDS, "module_profiles": profiles, "arduino": bool(cli_path()),
+                                 "openai": bool(os.environ.get("OPENAI_API_KEY")) or "openai" in vault_status["names"],
+                                 "openai_env": bool(os.environ.get("OPENAI_API_KEY")), "ollama": models is not None,
                                  "ollama_models": installed,
                                  "models": {"ollama": os.environ.get("OLLAMA_MODEL", local_default),
                                             "openai": os.environ.get("OPENAI_MODEL", "gpt-5-mini")},
@@ -359,13 +434,29 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or self.headers.get("X-Workbench-Token") != TOKEN:
             return self.respond({"error": "Reload this local page and retry."}, status=403)
         try:
+            action = self.path.removeprefix("/api/")
+            limit = 7 * 1024 * 1024 if action in {"pcb-inspect", "pcb-gerbers"} else 524288
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 524288:
+            if not 0 < size <= limit:
                 raise ValueError("Request is empty or too large.")
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError("Request must be an object.")
-            action = self.path.removeprefix("/api/")
+            if action == "pcb-design":
+                return self.respond(pcb.design(data), "application/octet-stream", filename="ESP32-carrier.kicad_pcb")
+            if action == "pcb-gerbers":
+                if data.get("reviewed") is not True:
+                    raise ValueError("Review the board, its signal mapping, and vendor rules before Gerber export.")
+                return self.respond(pcb.manufacture(board_payload(data)), "application/zip",
+                                    filename="ESP32-Gerbers.zip")
+            if action == "robot-firmware":
+                state = load(data.get("id"))
+                if not state.get("robot"):
+                    raise ValueError("Save the servo bench configuration first.")
+                if data.get("version") != state["version"]:
+                    raise ValueError("The bench configuration changed. Reopen the project before exporting.")
+                return self.respond(robot.firmware_bundle(state["robot"], state["board"]), "application/zip",
+                                    filename="ESP32-servo-bench.zip")
             if action == "build-export":
                 with db() as connection:
                     row = connection.execute("SELECT snapshot FROM build_history WHERE project_id = ? AND revision = ?",

@@ -83,3 +83,20 @@ li{margin:5px 0;line-height:1.42;font-size:13px}
 .recorded-build{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:8px 0}
 .recorded-build p,.recorded-build button{margin:0}
 @media(max-width:620px){.module-fields,.memory-picker{grid-template-columns:1fr}.recorded-build{align-items:flex-start;flex-direction:column}}
+
+.hardware-panel .panel-head .tag{flex-shrink:0}
+.hardware-panel .panel-head>div,.hardware-panel .card,.servo-fields>div,.hardware-panel fieldset{min-width:0}
+.hardware-subsection,.hardware-results{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.hardware-results .cards{margin-top:10px}
+.hardware-results .card ul{margin-bottom:0}
+.hardware-panel input[type=file]{font-size:13px}
+.hardware-panel input[type=file]::file-selector-button{margin-right:9px;border:1px solid #3b5444;border-radius:5px;background:#25352b;color:#e6f2e7;padding:5px 8px;cursor:pointer}
+.servo-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 12px}
+.table-scroll{overflow:auto;margin-top:8px}
+.telemetry-table{width:100%;border-collapse:collapse;text-align:left;font:13px/1.45 Consolas,"Courier New",monospace;white-space:nowrap}
+.telemetry-table th,.telemetry-table td{padding:7px 9px;border-bottom:1px solid var(--line)}
+.telemetry-table th{color:var(--green)}
+.telemetry-table td{color:#c8d5cc}
+#review-cards .card{overflow-wrap:anywhere}
+@media(max-width:850px){.servo-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.hardware-panel .panel-head{flex-wrap:wrap}}

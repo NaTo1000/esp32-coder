@@ -54,3 +54,21 @@ Every compile attempt records an immutable sketch, module configuration, toolcha
 4. Upload from Arduino IDE or use the binaries in Espressif Flash Download Tool. For standalone esptool v5, the workbench can prepare a command using your verified serial port and image offsets. Confirm the binary and all required image/offset pairs for your board using the [Espressif flashing guide](https://docs.espressif.com/projects/esptool/en/latest/esp32/esptool/flashing-firmware.html). The workbench does not execute the flash command.
 
 Project state and decision notes live in a local SQLite database under `.data/`. The firmware workflow uses a single editable Arduino sketch. The service binds to loopback and is intended for one user's local machine. Compiling invokes local build tools, so review the sketch and installed libraries first.
+
+## KiCad and PCBWay
+
+Use **PCB fabrication** to create an editable two-layer ESP32 carrier with matched 2.54 mm header positions and user-supplied net labels. Verify the label order against the exact board. Open the downloaded board in KiCad to make electrical or mechanical changes. The starter board is a routed header carrier. It does not include a voltage regulator, module footprint, antenna keepout, or a verified schematic.
+
+Install [KiCad](https://www.kicad.org/download/) with its CLI, or set `KICAD_CLI` to the executable path. Import the exact saved `.kicad_pcb`, run DRC, and assess the reported warnings. The Gerber and Excellon exporter runs DRC again and blocks error and unconnected-item violations. The workbench uses KiCad default design rules on stand-alone board uploads. Run DRC in the original KiCad project as well when it has custom rules. Review the Gerbers and drill files, then upload the archive to the [PCBWay quote page](https://www.pcbway.com/orderonline.aspx) to choose fabrication options and review pricing. Checkout and payment take place on PCBWay. The local order record tracks the reference and stage you enter.
+
+## Local model governance
+
+The **CHAiMERA3sp** workbench mode uses the original planner plus separate read-only hardware and verification reviewers. Choose installed Ollama models for both review roles and start the review of a saved sketch explicitly. Hardware-review mode runs one reviewer. The app stores each role's result against the sketch fingerprint. Model findings are advisory. Compile and bench checks provide separate evidence. This is a native workbench mode with Ollama as its inference service.
+
+## Servo bench
+
+Open a job for the classic ESP32 Dev Module and configure one to four reviewed servo GPIOs and pulse ranges. Download the Arduino sketch and test instructions. The template has per-axis arming, bounded commands and a two-second watchdog that releases PWM. Use a physically secured, unloaded bench setup with an independent hardware cutoff. Paste the firmware's JSON serial status to record it or use labeled sample telemetry. Controller commands are available through the exported sketch's serial interface after installation on a board. Verify GPIO selection and safe mechanical behavior on the actual board and load.
+
+## Windows key vault
+
+The **Key vault** encrypts entries with Windows DPAPI for the current user. The default path is `%LOCALAPPDATA%/ESP32Coder/vault.sqlite3`, outside the project folder. The UI shows names and supports replacing or deleting entries. For OpenAI, an existing `OPENAI_API_KEY` environment setting takes precedence over the vault entry named `openai`. The Ollama mode requires no API key. Keys are excluded from job history and exports.

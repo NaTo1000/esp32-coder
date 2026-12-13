@@ -45,10 +45,10 @@ async function run(label, task) {
   } catch (error) {
     message(error.message, true);
   } finally {
+    busy = false;
     controls.forEach((item) => { item.disabled = false; });
     updateControls();
     document.documentElement.removeAttribute("aria-busy");
-    busy = false;
   }
 }
 
@@ -74,6 +74,7 @@ function updateControls() {
   el("ports").disabled = !config?.arduino;
   el("compile").disabled = !config?.arduino;
   el("revision-form").hidden = state?.provider === "starter";
+  updateHardwareControls();
 }
 
 function refreshBoard() {
@@ -190,7 +191,7 @@ function paint(project = null) {
   el("deploy").hidden = !state?.code;
   el("audit").hidden = !state;
   history();
-  if (!state) return;
+  if (!state) { renderHardware(null); return; }
   const plan = state.plan;
   el("plan-summary").textContent = plan.summary;
   el("other").hidden = plan.status !== "ok" || state.provider === "starter";
@@ -211,6 +212,7 @@ function paint(project = null) {
   el("draft-checks").hidden = !state.checks.length;
   list("draft-checks", state.checks);
   displayBuild();
+  renderHardware(state);
   const builds = state.build_history || [];
   el("build-history").hidden = !builds.length;
   el("recorded-builds").replaceChildren(...builds.map((build) => {
@@ -329,6 +331,7 @@ async function start() {
   if (!response.ok) throw new Error("Could not connect to the local workbench.");
   config = await response.json();
   config.module_profiles ||= [];
+  initializeHardware();
   showModuleMemory();
   el("tool-state").textContent = config.arduino ? "Arduino CLI detected" : "Arduino CLI unavailable";
   populateBoards();
@@ -436,4 +439,4 @@ async function start() {
     message("Command prepared. Verify all images and offsets before running it in the extracted archive.");
   });
 }
-start().catch((error) => message(error.message, true));
+document.addEventListener("DOMContentLoaded", () => start().catch((error) => message(error.message, true)));
