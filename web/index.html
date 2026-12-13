@@ -14,7 +14,7 @@
   <div class="rail-group">
     <p class="eyebrow">WORKBENCH</p>
     <nav aria-label="Build stages">
-      <a href="#plan"><span>01</span> Project brief</a>
+      <a href="#plan"><span>01</span> Job description</a>
       <a href="#approaches"><span>02</span> Approaches</a>
       <a href="#firmware"><span>03</span> Firmware</a>
       <a href="#deploy"><span>04</span> Compile & flash</a>
@@ -34,27 +34,34 @@
   <section id="plan">
     <div class="title"><h1>Firmware workbench</h1><p>Describe what your board should do, choose an approach, and build a sketch you can verify.</p></div>
     <form id="planner" class="panel">
-      <div class="panel-head"><div><h2>Project brief</h2><p>Include connected hardware, timing, and expected behavior.</p></div><button type="button" id="example" class="quiet">Use example</button></div>
+      <div class="panel-head"><div><h2>Job description</h2><p>Describe what the modules should do, when they should do it, and what should happen if something fails.</p></div><button type="button" id="example" class="quiet">Use example</button></div>
       <label for="prompt">What do you want to build?</label>
       <textarea id="prompt" required maxlength="6500" rows="4" placeholder="I want my ESP32-C6 to read a temperature sensor every five seconds and report errors over serial…"></textarea>
       <div class="grid">
         <div><label for="board">Target board</label><select id="board"></select></div>
-        <div><label for="provider">Planning provider</label><select id="provider"><option value="ollama">Ollama · local AI</option><option value="openai">OpenAI · cloud AI</option><option value="starter">Starter templates · offline</option></select></div>
+        <div><label for="provider">Planning provider</label><select id="provider" disabled><option value="ollama">Ollama · local AI</option><option value="openai">OpenAI · cloud AI</option><option value="starter">Starter templates · offline</option></select></div>
       </div>
       <div id="custom-wrap" hidden><label for="custom-board">Arduino board ID (FQBN)</label><input id="custom-board" placeholder="esp32:esp32:esp32s3" maxlength="220"></div>
-      <div id="model-wrap"><label for="model">Model</label><input id="model" maxlength="100"><p id="provider-note" class="hint"></p></div>
+      <div id="model-wrap"><label for="model">Model</label><input id="model" maxlength="100" list="ollama-models"><datalist id="ollama-models"></datalist><p id="provider-note" class="hint"></p></div>
+      <div id="module-editor" class="module-editor">
+        <h3>Modules</h3><p class="hint">Add each module separately. Leave unknown settings blank.</p>
+        <div id="module-rows"></div>
+        <div class="actions wrap"><button type="button" id="add-module" class="secondary">Add module</button></div>
+        <div class="inline memory-picker"><label for="module-memory">Reuse saved module settings</label><select id="module-memory"></select><button type="button" id="reuse-module" class="secondary">Add saved module</button></div>
+      </div>
       <details><summary>Board details and installed profiles</summary>
         <label for="hardware">Module marking, flash, PSRAM, and peripherals</label>
         <input id="hardware" placeholder="ESP32-S3-WROOM-1 N16R8, USB CDC enabled" maxlength="1500">
         <p class="hint" id="board-note"></p>
         <button type="button" id="installed" class="secondary">Load installed boards</button>
       </details>
-      <div class="actions"><button class="primary" type="submit">Generate approaches <span aria-hidden="true">→</span></button></div>
+      <div class="actions"><button class="primary" id="generate" type="submit" disabled>Generate approaches <span aria-hidden="true">→</span></button></div>
     </form>
   </section>
   <p id="status" role="status" aria-live="polite" hidden></p>
   <section class="panel" id="approaches" hidden>
     <div class="panel-head"><div><h2>Choose an approach</h2><p id="plan-summary"></p></div></div>
+    <div id="limitations" class="limitations" hidden><h3>Limitations</h3><ul id="plan-limitations"></ul></div>
     <ul id="plan-checks" class="checklist"></ul>
     <div id="cards" class="cards"></div>
     <form id="other"><label for="custom">Other approach</label><div class="inline"><input id="custom" maxlength="2200" required placeholder="Describe the approach you’d prefer"><button class="secondary">Use Other</button></div></form>
@@ -83,7 +90,9 @@
       <p><a href="https://docs.espressif.com/projects/esptool/en/latest/esp32/esptool/flashing-firmware.html" target="_blank" rel="noopener">Espressif flashing reference ↗</a></p>
     </details>
   </section>
-  <section id="audit" class="panel" hidden><div class="panel-head"><div><h2>Logic audit</h2><p>Approach selections, revisions, and compile outcomes.</p></div></div><ol id="audit-list"></ol></section>
+  <section id="audit" class="panel" hidden><div class="panel-head"><div><h2>Logic audit</h2><p>Approach selections, revisions, and compile outcomes.</p></div></div><ol id="audit-list"></ol>
+    <details id="build-history" hidden><summary>Recorded builds</summary><div id="recorded-builds"></div></details>
+  </section>
   </div>
 </main>
 </div>

@@ -1,6 +1,6 @@
 # ESP32 Coder
 
-A local firmware workbench for Arduino-compatible Espressif boards. Describe a project, review three approaches or enter your own, generate an editable sketch, and record the decision and build outcomes.
+A local firmware workbench for Arduino-compatible Espressif boards. Describe the job, attach one or more modules, and review feasibility and three approaches. Choose an approach or enter your own to generate an editable sketch.
 
 ## Run
 
@@ -14,8 +14,18 @@ Open [the local workbench](http://127.0.0.1:8765). Choose **Use example** and **
 
 ## AI providers
 
-- **Ollama** runs locally. [Install Ollama](https://docs.ollama.com/windows), start it, and pull a coding model such as `ollama pull qwen2.5-coder:1.5b`. Use the model name displayed by `ollama list`. The workbench uses the local Ollama API on port 11434.
+- **Ollama** runs locally. [Install Ollama](https://docs.ollama.com/windows), start it, and pull a coding model such as `ollama pull qwen2.5-coder:3b`. Use the model name displayed by `ollama list`. The workbench uses the local Ollama API on port 11434.
 - **OpenAI** uses the Responses API. The server reads `OPENAI_API_KEY` from its environment or the ignored `.env.local` file when it starts. Set the model in the UI or with `OPENAI_MODEL`. Selecting this provider sends your hardware brief and, for revisions, your sketch and explicitly included compiler output to OpenAI. Keep Wi-Fi credentials and other secrets out of prompts and generated sketches.
+
+Local-only Windows setup can run the standalone Ollama CLI in a separate PowerShell window. If you installed it from the standalone ZIP under Programs/Ollama, use its full path:
+
+```powershell
+$env:OLLAMA_NO_CLOUD = '1'
+$env:OLLAMA_HOST = '127.0.0.1:11434'
+& "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve
+```
+
+When Ollama is running, reload the workbench and choose **Ollama · local AI**. The workbench needs no API key for this provider. Models are downloaded once and generate locally. Start the workbench with `python app.py` in a separate terminal.
 
 ## Arduino toolchain
 
@@ -30,9 +40,15 @@ arduino-cli core install esp8266:esp8266 --additional-urls $indexes
 
 Use **Load installed boards** for exact installed profiles, or enter a custom FQBN such as `esp32:esp32:esp32s3:FlashSize=16M` after confirming the option in `arduino-cli board details`. Generic choices cover ESP32, S2, S3, C3, C5, C6, H2, P4, and ESP8266. Additional modules depend on the installed board core. Record markings such as N16R8 in the hardware details and confirm flash and PSRAM settings against the exact module documentation. Install any required libraries before compiling.
 
+## Module memory
+
+Add a module record for each component in the job. Record known wiring, voltages, and programming values with units. Saved profiles are available under **Reuse saved module settings**. Reusing a profile copies it into the new job so it can be edited independently. Only modules attached to the current job are sent to its selected provider. Keep credentials out of module fields.
+
+Every compile attempt records an immutable sketch, module configuration, toolchain, result, and diagnostics in the local SQLite database. Open **Recorded builds** under **Logic audit** to export an earlier build. Successful builds also retain their exported binaries.
+
 ## Build and flash
 
-1. Review the generated wiring checks, libraries, and code. Save your edits or request an AI revision.
+1. Provide the exact board, module part number, supply and signal levels, pin map, and bus settings where known. Review the generated wiring and dependency checks. For unresolved wiring, the prompt asks for a serial bring-up sketch with the affected hardware inactive. Pass compiler output to a revision when you need a targeted fix.
 2. Use **Compile sketch** to run Arduino CLI on the current sketch. Diagnostics are recorded, and changing the source invalidates the previous build for export. A passed compile confirms toolchain compatibility for that build. Verify electrical behavior on the board separately.
 3. **Export Arduino project** downloads an Arduino IDE-ready folder with the sketch, metadata and audit. A successful compile can also produce a **firmware binaries** export.
 4. Upload from Arduino IDE or use the binaries in Espressif Flash Download Tool. For standalone esptool v5, the workbench can prepare a command using your verified serial port and image offsets. Confirm the binary and all required image/offset pairs for your board using the [Espressif flashing guide](https://docs.espressif.com/projects/esptool/en/latest/esp32/esptool/flashing-firmware.html). The workbench does not execute the flash command.

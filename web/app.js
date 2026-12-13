@@ -3,6 +3,14 @@ let config;
 let state;
 let busy = false;
 const letters = ["A", "B", "C"];
+const moduleFields = [
+  ["name", "Module name", 90, "Front temperature sensor"],
+  ["part", "Part number", 150, "BME280 breakout"],
+  ["interface", "Interface", 60, "I2C, SPI, UART, ADC, GPIO…"],
+  ["wiring", "Pins, supply and signal levels", 500, "SDA GPIO21, SCL GPIO22, 3.3 V, common ground"],
+  ["values", "Programming values and units", 700, "Address 0x76, sample every 2 s, alarm at 35 °C"]
+];
+let moduleRowId = 0;
 const modelPreferences = {};
 const example = "Make my board print a heartbeat over USB serial every second. Use non-blocking timing so I can add a sensor later. Keep all external outputs inactive.";
 
@@ -55,6 +63,9 @@ async function call(action, data = {}, binary = false) {
 }
 
 function updateControls() {
+  const moduleLimit = el("module-rows").children.length >= 12;
+  el("add-module").disabled = moduleLimit;
+  el("reuse-module").disabled = moduleLimit || !el("module-memory").value;
   const images = flashFiles();
   const rows = el("flash-pairs").children.length;
   el("prepare").disabled = !images.length || !rows;
@@ -78,6 +89,8 @@ function refreshProvider() {
   el("model-wrap").hidden = value === "starter";
   el("model").required = value !== "starter";
   el("model").value = modelPreferences[value] ?? config.models[value] ?? "";
+  el("ollama-models").replaceChildren(...(value === "ollama" ? config.ollama_models || [] : [])
+    .map((name) => option(name, name)));
   el("provider-note").textContent = value === "openai"
     ? (config.openai ? "Cloud provider configured. Project details are sent to OpenAI for generation."
       : "OpenAI needs a server-side API key.")
@@ -94,9 +107,64 @@ function populateBoards(boards = []) {
   refreshBoard();
 }
 
+function addModule(module = {}) {
+  if (el("module-rows").children.length >= 12) return;
+  moduleRowId += 1;
+  const card = element("fieldset", "", "module-row");
+  const heading = element("legend", "Module " + moduleRowId);
+  const fields = element("div", "", "module-fields");
+  for (const [key, title, limit, placeholder] of moduleFields) {
+    const input = element("input");
+    const label = element("label", title);
+    input.id = label.htmlFor = "module-" + moduleRowId + "-" + key;
+    input.dataset.field = key;
+    input.value = module[key] || "";
+    input.maxLength = limit;
+    input.placeholder = placeholder;
+    input.required = key === "name";
+    const field = element("div");
+    field.append(label, input);
+    fields.append(field);
+  }
+  const remove = element("button", "Remove module", "quiet");
+  remove.type = "button";
+  remove.addEventListener("click", () => { card.remove(); updateControls(); });
+  card.append(heading, fields, remove);
+  el("module-rows").append(card);
+  updateControls();
+}
+
+function setModules(modules) {
+  el("module-rows").replaceChildren();
+  moduleRowId = 0;
+  modules.forEach(addModule);
+  updateControls();
+}
+
+function readModules() {
+  return [...el("module-rows").children].map((row) => Object.fromEntries(
+    [...row.querySelectorAll("[data-field]")].map((input) => [input.dataset.field, input.value.trim()])
+  ));
+}
+
+function showModuleMemory() {
+  el("module-memory").replaceChildren(option("", config.module_profiles.length ? "Choose saved settings" : "No saved modules yet"),
+    ...config.module_profiles.map((profile, index) => option(String(index),
+      [profile.name, profile.part, profile.values || profile.wiring].filter(Boolean).join(" · ").slice(0, 150))));
+  updateControls();
+}
+
+function rememberModules(modules) {
+  const signature = (module) => JSON.stringify(moduleFields.map(([field]) => module[field] || ""));
+  const unique = new Map([...modules, ...config.module_profiles].map((module) => [signature(module), module]));
+  config.module_profiles = [...unique.values()].slice(0, 100);
+  showModuleMemory();
+}
+
 function fromProject(project) {
   el("prompt").value = project.context.request;
   el("hardware").value = project.context.board_details;
+  setModules(project.context.modules || []);
   el("provider").value = project.provider;
   modelPreferences[project.provider] = project.model;
   refreshProvider();
@@ -127,6 +195,8 @@ function paint(project = null) {
   el("plan-summary").textContent = plan.summary;
   el("other").hidden = plan.status !== "ok" || state.provider === "starter";
   list("plan-checks", plan.checks);
+  el("limitations").hidden = !plan.limitations?.length;
+  list("plan-limitations", plan.limitations || []);
   el("cards").replaceChildren(...(plan.options || []).map((item, index) => {
     const card = element("article", "", "card");
     const steps = element("ol");
@@ -141,6 +211,21 @@ function paint(project = null) {
   el("draft-checks").hidden = !state.checks.length;
   list("draft-checks", state.checks);
   displayBuild();
+  const builds = state.build_history || [];
+  el("build-history").hidden = !builds.length;
+  el("recorded-builds").replaceChildren(...builds.map((build) => {
+    const row = element("div", "", "recorded-build");
+    const info = [new Date(build.time).toLocaleString(), build.status, build.board,
+      build.core && "Core " + build.core, build.source?.slice(0, 8)].filter(Boolean).join(" · ");
+    const button = element("button", "Export build", "secondary");
+    button.addEventListener("click", () => run("Preparing recorded build…", async () => {
+      const payload = await call("build-export", fields({revision: build.revision}), true);
+      downloadBlob(payload, "Firmware-build-" + build.revision + ".zip");
+      return "Recorded build downloaded.";
+    }));
+    row.append(element("p", info), button);
+    return row;
+  }));
   el("audit-list").replaceChildren(...state.audit.slice().reverse().map((entry) => {
     const row = element("li");
     row.append(element("strong", entry.event), document.createTextNode(" · " + entry.detail + " · " + new Date(entry.time).toLocaleString()));
@@ -226,33 +311,45 @@ function draft(choice, custom = "") {
 async function download(kind) {
   await saveEdit();
   const blob = await call(kind, fields(), true);
+  downloadBlob(blob, kind === "export" ? "Arduino-project.zip" : "Firmware-binaries.zip");
+  return "Download ready.";
+}
+
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = element("a");
   link.href = url;
-  link.download = kind === "export" ? "Arduino-project.zip" : "Firmware-binaries.zip";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return "Download ready.";
 }
 
 async function start() {
   const response = await fetch("/api/config");
   if (!response.ok) throw new Error("Could not connect to the local workbench.");
   config = await response.json();
+  config.module_profiles ||= [];
+  showModuleMemory();
   el("tool-state").textContent = config.arduino ? "Arduino CLI detected" : "Arduino CLI unavailable";
   populateBoards();
   el("provider").value = config.ollama ? "ollama" : config.openai ? "openai" : "starter";
   refreshProvider();
   history();
   updateControls();
+  el("generate").disabled = false;
+  el("provider").disabled = false;
 
   el("board").addEventListener("change", refreshBoard);
+  el("add-module").addEventListener("click", () => addModule());
+  el("module-memory").addEventListener("change", updateControls);
+  el("reuse-module").addEventListener("click", () => addModule(config.module_profiles[el("module-memory").value]));
   el("provider").addEventListener("change", refreshProvider);
   el("model").addEventListener("input", () => { modelPreferences[el("provider").value] = el("model").value; });
   el("example").addEventListener("click", () => { el("prompt").value = example; el("prompt").focus(); });
   el("new").addEventListener("click", () => {
     if (!discardAllowed()) return;
     el("planner").reset();
+    setModules([]);
     el("provider").value = config.ollama ? "ollama" : config.openai ? "openai" : "starter";
     refreshBoard(); refreshProvider(); paint(); message("");
     el("prompt").focus();
@@ -278,10 +375,11 @@ async function start() {
       const choice = el("board").value;
       const project = await call("plan", {
         board: choice === "custom" ? el("custom-board").value : choice,
-        hardware: el("hardware").value.trim(), prompt: el("prompt").value,
+        hardware: el("hardware").value.trim(), prompt: el("prompt").value, modules: readModules(),
         provider: el("provider").value, model: el("model").value
       });
       config.projects.unshift({id: project.id, title: project.context.request.slice(0, 78)});
+      rememberModules(project.context.modules || []);
       paint(project);
       el("approaches").scrollIntoView();
       return project.plan.status === "ok" ? "Plan ready." : project.plan.summary;

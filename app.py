@@ -4,7 +4,6 @@ import json
 import os
 import secrets
 import shutil
-import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -15,8 +14,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
 
-from engine import BOARDS, FQBN, ai, install_settings, sketch, string
+from engine import BOARDS, FQBN, ai, install_settings, module_limitations, sketch, string
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ESP32_CODER_DATA", ROOT / ".data"))
@@ -38,6 +38,21 @@ def setup():
     (DATA / "builds").mkdir(parents=True, exist_ok=True)
     with db() as connection:
         connection.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS project_modules (
+            project_id TEXT NOT NULL REFERENCES projects(id), position INTEGER NOT NULL,
+            profile TEXT NOT NULL, PRIMARY KEY (project_id, position))""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS build_history (
+            project_id TEXT NOT NULL REFERENCES projects(id), revision INTEGER NOT NULL,
+            created_at TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY (project_id, revision))""")
+        rows = connection.execute("""SELECT id, state FROM projects WHERE json_extract(state, '$.build.status')
+            IS NOT NULL AND NOT EXISTS (SELECT 1 FROM build_history WHERE project_id = projects.id)""")
+        for project_id, raw in rows:
+            state = json.loads(raw)
+            if state["build"].get("fingerprint") == fingerprint(state):
+                recorded = next((entry["time"] for entry in reversed(state["audit"])
+                                 if entry["event"] == "Compile"), datetime.now(timezone.utc).isoformat())
+                record_build(connection, state, recorded)
+
 
 def load(project_id):
     if not isinstance(project_id, str) or not project_id:
@@ -51,29 +66,72 @@ def load(project_id):
 def save(state, event, detail, new=False):
     old_version = state["version"]
     state["version"] += 1
-    state["audit"].append({"time": datetime.now(timezone.utc).isoformat(), "event": event, "detail": detail})
+    timestamp = datetime.now(timezone.utc).isoformat()
+    state["audit"].append({"time": timestamp, "event": event, "detail": detail})
     with db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         if new:
             connection.execute("INSERT INTO projects VALUES (?, ?)", (state["id"], json.dumps(state)))
+            connection.executemany("INSERT INTO project_modules VALUES (?, ?, ?)", [
+                (state["id"], index, json.dumps(module, sort_keys=True))
+                for index, module in enumerate(state["context"].get("modules", []))
+            ])
         else:
             count = connection.execute(
                 "UPDATE projects SET state = ? WHERE id = ? AND json_extract(state, '$.version') = ?",
                 (json.dumps(state), state["id"], old_version)).rowcount
             if not count:
                 raise ValueError("This project changed in another tab. Reopen it and retry.")
-    return public(state)
+        if event == "Compile":
+            record_build(connection, state, timestamp)
+        result = public(state, connection)
+    return result
 
-def public(state):
+def record_build(connection, state, timestamp):
+    connection.execute("INSERT INTO build_history VALUES (?, ?, ?, ?)",
+                       (state["id"], state["version"], timestamp, json.dumps(state)))
+
+
+def module_profiles(connection):
+    rows = connection.execute("""SELECT profile FROM project_modules GROUP BY profile
+                              ORDER BY max(rowid) DESC LIMIT 100""")
+    return [json.loads(row[0]) for row in rows]
+
+
+def parse_modules(value):
+    if not isinstance(value, list) or len(value) > 12:
+        raise ValueError("A job can include up to 12 modules.")
+    fields = {"part": 150, "interface": 60, "wiring": 500, "values": 700}
+    modules = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ValueError("Each module needs a name and its own settings.")
+        module = {"name": string(entry.get("name"), 90)}
+        module.update({field: string(entry[field], limit) if entry.get(field) else ""
+                       for field, limit in fields.items()})
+        modules.append(module)
+    return modules
+
+
+def public(state, connection):
+    rows = connection.execute("""SELECT revision, created_at,
+        json_extract(snapshot, '$.build.status'), json_extract(snapshot, '$.board'),
+        json_extract(snapshot, '$.build.fingerprint'), json_extract(snapshot, '$.build.toolchain.version')
+        FROM build_history WHERE project_id = ? ORDER BY revision DESC""", (state["id"],))
+    history = [{"revision": revision, "time": time, "status": status, "board": board,
+                "source": source, "core": core} for revision, time, status, board, source, core in rows]
     return {**{key: value for key, value in state.items() if key != "build_id"},
-            "source_fingerprint": fingerprint(state)}
+            "source_fingerprint": fingerprint(state), "build_history": history}
 
-def local_model_online():
+
+def ollama_models():
     try:
-        with socket.create_connection(("127.0.0.1", 11434), timeout=0.25):
-            return True
-    except OSError:
-        return False
+        opener = build_opener(ProxyHandler({}))
+        with opener.open("http://127.0.0.1:11434/api/tags", timeout=1) as response:
+            return [model["name"] for model in json.load(response)["models"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
 
 def cli_path():
     override = os.environ.get("ARDUINO_CLI")
@@ -109,6 +167,14 @@ def checked_json(*args):
     if output.returncode:
         raise ValueError((output.stderr or output.stdout or "Arduino CLI command failed.")[-3000:])
     return json.loads(output.stdout)
+
+def board_toolchain(board):
+    try:
+        detail = checked_json("board", "details", "--fqbn", board)
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return {}
+    return {key: detail[key] for key in ("name", "version") if detail.get(key)}
+
 
 def fingerprint(state):
     return hashlib.sha256((state["board"] + "\n" + state["code"]).encode()).hexdigest()
@@ -152,6 +218,7 @@ def compile_project(state):
                 artifacts = []
                 state["build"] = {"status": "failed", "fingerprint": fingerprint(state),
                                   "log": "Compilation exceeded four minutes.", "files": []}
+            state["build"]["toolchain"] = board_toolchain(state["board"])
             blob = None
             if state["build"]["status"] == "passed" and artifacts:
                 build_id = uuid.uuid4().hex
@@ -187,15 +254,23 @@ def dispatch(action, data):
             raise ValueError("Choose a supported provider.")
         model = data.get("model") or ""
         profile = BOARDS.get(":".join(board.split(":")[:3]), {})
-        context = {"request": prompt, "board": board, "board_details": board_details, "reference": profile}
+        modules = parse_modules(data.get("modules", []))
+        limitations = module_limitations(modules)
+        context = {"request": prompt, "board": board, "board_details": board_details,
+                   "reference": profile, "modules": modules, "known_limitations": limitations}
+        if provider in {"ollama", "openai"}:
+            context["detected_arduino_board"] = board_toolchain(board)
         plan = ai("plan", provider, model, context)
+        if plan["status"] == "ok":
+            plan["limitations"] = list(dict.fromkeys([*limitations, *plan.get("limitations", [])]))
         state = {"id": uuid.uuid4().hex, "version": 0, "context": context, "board": board,
                  "provider": provider, "model": model, "plan": plan, "choice": "", "approach": {},
                  "code": "", "checks": [], "summary": "", "build": {}, "audit": []}
         return save(state, "Plan", f"{provider} · {board} · {plan['status']}", new=True)
     state = load(data.get("id"))
     if action == "project":
-        return public(state)
+        with db() as connection:
+            return public(state, connection)
     if data.get("version") != state["version"]:
         raise ValueError("This project changed. Reopen it and retry.")
     if action in {"draft", "revise"}:
@@ -214,6 +289,8 @@ def dispatch(action, data):
             if not choice:
                 raise ValueError("Generate a draft before revising.")
         context = {**state["context"], "choice": choice, "approach": approach}
+        if state["provider"] in {"ollama", "openai"}:
+            context["detected_arduino_board"] = board_toolchain(state["board"])
         if action == "revise":
             context.update({"revision": string(data.get("revision"), 4200), "current_code": state["code"]})
             if data.get("diagnostics") and state["build"].get("fingerprint") == fingerprint(state):
@@ -221,6 +298,8 @@ def dispatch(action, data):
         draft = ai("draft", state["provider"], state["model"], context)
         if draft["status"] == "declined":
             return {**save(state, "Request declined", draft["summary"]), "notice": draft["summary"]}
+        if action == "revise" and draft["code"] == state["code"]:
+            raise ValueError("The model returned the same sketch. Rephrase the change or try a different model.")
         state.update({"choice": choice, "approach": approach, "code": draft["code"], "checks": draft["checks"],
                       "summary": draft["summary"], "build": {}})
         detail = f"{choice} · {draft['summary']}"
@@ -263,9 +342,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/config":
             with db() as connection:
                 states = [json.loads(row[0]) for row in connection.execute("SELECT state FROM projects ORDER BY rowid DESC")]
-            return self.respond({"token": TOKEN, "boards": BOARDS, "arduino": bool(cli_path()),
-                                 "openai": bool(os.environ.get("OPENAI_API_KEY")), "ollama": local_model_online(),
-                                 "models": {"ollama": os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:1.5b"),
+                profiles = module_profiles(connection)
+            models = ollama_models()
+            recommended = "qwen2.5-coder:3b"
+            installed = models or []
+            local_default = recommended if recommended in installed else next(iter(installed), recommended)
+            return self.respond({"token": TOKEN, "boards": BOARDS, "module_profiles": profiles, "arduino": bool(cli_path()),
+                                 "openai": bool(os.environ.get("OPENAI_API_KEY")), "ollama": models is not None,
+                                 "ollama_models": installed,
+                                 "models": {"ollama": os.environ.get("OLLAMA_MODEL", local_default),
                                             "openai": os.environ.get("OPENAI_MODEL", "gpt-5-mini")},
                                  "projects": [{"id": s["id"], "title": s["context"]["request"][:78]} for s in states]})
         self.respond({"error": "Unknown route."}, status=404)
@@ -281,6 +366,19 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("Request must be an object.")
             action = self.path.removeprefix("/api/")
+            if action == "build-export":
+                with db() as connection:
+                    row = connection.execute("SELECT snapshot FROM build_history WHERE project_id = ? AND revision = ?",
+                                             (data.get("id"), data.get("revision"))).fetchone()
+                if row is None:
+                    raise ValueError("Recorded build was not found.")
+                snapshot = json.loads(row[0])
+                compiled = (DATA / "builds" / (snapshot["build_id"] + ".zip")
+                            if snapshot["build"].get("files") else None)
+                if compiled and not compiled.is_file():
+                    compiled = None
+                return self.respond(archive(snapshot, compiled), "application/zip",
+                                    filename=f"Firmware-build-{snapshot['version']}.zip")
             if action in {"export", "binaries"}:
                 state = load(data.get("id"))
                 sketch(state["code"])
